@@ -25,6 +25,17 @@
             android:textSize="24sp" />
     </ScrollView>
 
+    <!-- Subtle Eye-Line Reading Guide Bar -->
+    <View
+        android:id="@+id/readingGuideBar"
+        android:layout_width="match_parent"
+        android:layout_height="72dp"
+        android:layout_gravity="top"
+        android:layout_marginTop="160dp"
+        android:background="#2200E5FF"
+        android:clickable="false"
+        android:focusable="false" />
+
     <!-- Top Controls -->
     <LinearLayout
         android:id="@+id/topBar"
