@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Promptora</string>
+    <string name="tagline">Speak With Confidence.</string>
+    <string name="publisher">Subelix Core Technologies</string>
+    <string name="search_hint">Search titles or script text...</string>
+    <string name="mode_floating">Floating</string>
+    <string name="mode_fullscreen">Full Screen</string>
+    <string name="new_script">New Script</string>
+    <string name="title_hint">Title (optional)</string>
+    <string name="content_hint">Paste or type your script here...</string>
+    <string name="settings_title">Settings</string>
+    <string name="drag_to_close">Drag down to close</string>
+</resources>
