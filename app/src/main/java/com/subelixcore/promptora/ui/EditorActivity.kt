@@ -34,7 +34,13 @@ class EditorActivity : AppCompatActivity() {
         prefs = PromptoraPrefs(this)
         currentScriptId = intent.getLongExtra("SCRIPT_ID", 0L)
 
-        if (currentScriptId != 0L) {
+        // Handle text shared into Promptora from other apps (WhatsApp, Chrome, Notes)
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val sharedTitle = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            binding.etTitle.setText(sharedTitle)
+            binding.etContent.setText(sharedText)
+        } else if (currentScriptId != 0L) {
             lifecycleScope.launch {
                 val script = AppDatabase.getInstance(this@EditorActivity)
                     .scriptDao()
@@ -48,9 +54,7 @@ class EditorActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnBack.setOnClickListener {
-            finish()
-        }
+        binding.btnBack.setOnClickListener { finish() }
 
         binding.btnSave.setOnClickListener {
             lifecycleScope.launch {
@@ -83,8 +87,6 @@ class EditorActivity : AppCompatActivity() {
         val scriptIdSnapshot = currentScriptId
         val appContext = applicationContext
 
-        // Use an IO scope detached from Activity lifecycle so the save
-        // finishes even after Back/swipe closes the screen.
         CoroutineScope(Dispatchers.IO).launch {
             persistScript(appContext, scriptIdSnapshot, title, content)
         }
@@ -131,6 +133,7 @@ class EditorActivity : AppCompatActivity() {
                     title = title,
                     content = content,
                     tagCount = existing?.tagCount ?: 0,
+                    isPinned = existing?.isPinned ?: false,
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now
                 )
