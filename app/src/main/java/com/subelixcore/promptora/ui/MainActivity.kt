@@ -1,5 +1,6 @@
 package com.subelixcore.promptora.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -31,6 +33,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -39,6 +42,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: ScriptAdapter
     private var searchJob: Job? = null
     private var currentSortMode = 0 // 0=Newest, 1=Oldest, 2=Most Words, 3=Title A-Z
+
+    private var isRecycleBinMode = false
+    private val selectedIds = mutableSetOf<Long>()
+    private var currentDisplayedList: List<ScriptEntity> = emptyList()
+
+    private val binPrefs by lazy { getSharedPreferences("promptora_bin_prefs", Context.MODE_PRIVATE) }
+    private var retentionDays: Int
+        get() = binPrefs.getInt("retention_days", 30)
+        set(value) = binPrefs.edit().putInt("retention_days", value).apply()
 
     private val exportBackupLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -58,47 +70,52 @@ class MainActivity : AppCompatActivity() {
         prefs = PromptoraPrefs(this)
         val dao = AppDatabase.getInstance(this).scriptDao()
 
+        // Silently purge expired items from the Recycle Bin
+        lifecycleScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(retentionDays.toLong())
+            dao.purgeExpiredDeleted(cutoff)
+        }
+
         adapter = ScriptAdapter(
             onCardClick = { script ->
-                startActivity(
-                    Intent(this, EditorActivity::class.java).putExtra("SCRIPT_ID", script.id)
-                )
+                if (selectedIds.isNotEmpty()) {
+                    toggleSelection(script.id)
+                } else if (isRecycleBinMode) {
+                    showSingleBinItemDialog(script)
+                } else {
+                    startActivity(
+                        Intent(this, EditorActivity::class.java).putExtra("SCRIPT_ID", script.id)
+                    )
+                }
             },
             onPlayClick = { script -> launchScript(script) },
             onCardLongClick = { script ->
-                val pinLabel = if (script.isPinned) "Unpin script" else "Pin to top"
-                val options = arrayOf(pinLabel, "Share text", "Delete script")
-                AlertDialog.Builder(this)
-                    .setTitle(script.title.ifBlank { "Script options" })
-                    .setItems(options) { _, which ->
-                        when (which) {
-                            0 -> lifecycleScope.launch(Dispatchers.IO) {
-                                dao.update(script.copy(isPinned = !script.isPinned))
-                            }
-                            1 -> {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, script.title)
-                                    putExtra(Intent.EXTRA_TEXT, script.content)
-                                }
-                                startActivity(Intent.createChooser(sendIntent, "Share script"))
-                            }
-                            2 -> AlertDialog.Builder(this)
-                                .setTitle("Delete script?")
-                                .setMessage("This action cannot be undone.")
-                                .setPositiveButton("Delete") { _, _ ->
-                                    lifecycleScope.launch(Dispatchers.IO) { dao.delete(script) }
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
-                        }
-                    }
-                    .show()
+                if (selectedIds.isEmpty()) {
+                    selectedIds.add(script.id)
+                    refreshSelectionUi()
+                    showSelectionActionsDialog()
+                } else {
+                    toggleSelection(script.id)
+                }
             }
         )
 
         binding.rvScripts.layoutManager = GridLayoutManager(this, 2)
         binding.rvScripts.adapter = adapter
+
+        // Back button exits selection mode or Recycle Bin before closing app
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    selectedIds.isNotEmpty() -> clearSelection()
+                    isRecycleBinMode -> exitRecycleBin()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
 
         updateModeToggleUi()
 
@@ -116,10 +133,22 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
-        binding.btnMenu.setOnClickListener { showMainMenu() }
+        binding.btnMenu.setOnClickListener {
+            if (selectedIds.isNotEmpty()) {
+                showSelectionActionsDialog()
+            } else {
+                showMainMenu()
+            }
+        }
 
         binding.fabNewScript.setOnClickListener {
-            startActivity(Intent(this, EditorActivity::class.java))
+            if (selectedIds.isNotEmpty()) {
+                showSelectionActionsDialog()
+            } else if (isRecycleBinMode) {
+                showRecycleBinMenu()
+            } else {
+                startActivity(Intent(this, EditorActivity::class.java))
+            }
         }
 
         binding.btnClearSearch.setOnClickListener {
@@ -139,8 +168,191 @@ class MainActivity : AppCompatActivity() {
         observeScripts("")
     }
 
-    private fun showMainMenu() {
+    private fun toggleSelection(id: Long) {
+        if (selectedIds.contains(id)) selectedIds.remove(id) else selectedIds.add(id)
+        refreshSelectionUi()
+    }
+
+    private fun clearSelection() {
+        selectedIds.clear()
+        refreshSelectionUi()
+    }
+
+    private fun refreshSelectionUi() {
+        adapter.selectedIds = selectedIds.toSet()
+        adapter.isRecycleBinMode = isRecycleBinMode
+        adapter.retentionDays = retentionDays
+        adapter.notifyDataSetChanged()
+        if (selectedIds.isNotEmpty()) {
+            binding.etSearch.hint = "${selectedIds.size} selected — tap Menu for actions"
+        } else {
+            binding.etSearch.hint = if (isRecycleBinMode) {
+                "Recycle Bin ($retentionDays days)"
+            } else {
+                "Search titles or script text..."
+            }
+        }
+    }
+
+    private fun showSelectionActionsDialog() {
+        val dao = AppDatabase.getInstance(this).scriptDao()
+        val ids = selectedIds.toList()
+        if (ids.isEmpty()) return
+
+        if (isRecycleBinMode) {
+            val actions = arrayOf(
+                "Restore ${ids.size} selected",
+                "Delete ${ids.size} forever",
+                "Select all (${currentDisplayedList.size})",
+                "Cancel selection"
+            )
+            AlertDialog.Builder(this)
+                .setTitle("${ids.size} selected in Recycle Bin")
+                .setItems(actions) { _, which ->
+                    when (which) {
+                        0 -> lifecycleScope.launch(Dispatchers.IO) {
+                            dao.restoreFromRecycleBin(ids)
+                            withContext(Dispatchers.Main) {
+                                clearSelection()
+                                Toast.makeText(this@MainActivity, "Restored ${ids.size} scripts", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        1 -> confirmPermanentDelete(ids)
+                        2 -> {
+                            selectedIds.addAll(currentDisplayedList.map { it.id })
+                            refreshSelectionUi()
+                            showSelectionActionsDialog()
+                        }
+                        3 -> clearSelection()
+                    }
+                }
+                .show()
+        } else {
+            val actions = arrayOf(
+                "Move ${ids.size} to Recycle Bin",
+                "Pin / Unpin selected",
+                "Select all (${currentDisplayedList.size})",
+                "Cancel selection"
+            )
+            AlertDialog.Builder(this)
+                .setTitle("${ids.size} scripts selected")
+                .setItems(actions) { _, which ->
+                    when (which) {
+                        0 -> lifecycleScope.launch(Dispatchers.IO) {
+                            dao.moveToRecycleBin(ids, System.currentTimeMillis())
+                            withContext(Dispatchers.Main) {
+                                clearSelection()
+                                Toast.makeText(this@MainActivity, "Moved ${ids.size} to Recycle Bin", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        1 -> lifecycleScope.launch(Dispatchers.IO) {
+                            currentDisplayedList.filter { ids.contains(it.id) }.forEach { s ->
+                                dao.update(s.copy(isPinned = !s.isPinned))
+                            }
+                            withContext(Dispatchers.Main) { clearSelection() }
+                        }
+                        2 -> {
+                            selectedIds.addAll(currentDisplayedList.map { it.id })
+                            refreshSelectionUi()
+                            showSelectionActionsDialog()
+                        }
+                        3 -> clearSelection()
+                    }
+                }
+                .show()
+        }
+    }
+
+    private fun showSingleBinItemDialog(script: ScriptEntity) {
+        val dao = AppDatabase.getInstance(this).scriptDao()
+        val options = arrayOf("Restore script", "Delete forever", "Select multiple")
+        AlertDialog.Builder(this)
+            .setTitle(script.title.ifBlank { "Deleted script" })
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> lifecycleScope.launch(Dispatchers.IO) {
+                        dao.restoreFromRecycleBin(listOf(script.id))
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Script restored", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    1 -> confirmPermanentDelete(listOf(script.id))
+                    2 -> {
+                        selectedIds.add(script.id)
+                        refreshSelectionUi()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun confirmPermanentDelete(ids: List<Long>) {
+        val dao = AppDatabase.getInstance(this).scriptDao()
+        AlertDialog.Builder(this)
+            .setTitle("Delete ${ids.size} forever?")
+            .setMessage("These scripts will be permanently removed and cannot be restored.")
+            .setPositiveButton("Delete Forever") { _, _ ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    dao.deletePermanentlyByIds(ids)
+                    withContext(Dispatchers.Main) { clearSelection() }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun enterRecycleBin() {
+        isRecycleBinMode = true
+        selectedIds.clear()
+        refreshSelectionUi()
+        observeScripts("")
+        Toast.makeText(this, "Showing Recycle Bin", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun exitRecycleBin() {
+        isRecycleBinMode = false
+        selectedIds.clear()
+        refreshSelectionUi()
+        observeScripts(binding.etSearch.text?.toString()?.trim().orEmpty())
+    }
+
+    private fun showRecycleBinMenu() {
+        val dao = AppDatabase.getInstance(this).scriptDao()
         val items = arrayOf(
+            "Back to Scripts",
+            "Retention: $retentionDays days",
+            "Empty Recycle Bin"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Recycle Bin")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> exitRecycleBin()
+                    1 -> showRetentionDialog()
+                    2 -> AlertDialog.Builder(this)
+                        .setTitle("Empty Recycle Bin?")
+                        .setMessage("All deleted scripts will be permanently removed.")
+                        .setPositiveButton("Empty") { _, _ ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                dao.emptyRecycleBin()
+                                withContext(Dispatchers.Main) { clearSelection() }
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun showMainMenu() {
+        if (isRecycleBinMode) {
+            showRecycleBinMenu()
+            return
+        }
+        val items = arrayOf(
+            "Recycle Bin",
+            "Retention period ($retentionDays days)",
             "Sort scripts",
             "Export backup (JSON)",
             "Restore backup (JSON)",
@@ -150,14 +362,31 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Promptora Menu")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showSortDialog()
-                    1 -> {
+                    0 -> enterRecycleBin()
+                    1 -> showRetentionDialog()
+                    2 -> showSortDialog()
+                    3 -> {
                         val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                         exportBackupLauncher.launch("promptora_backup_$stamp.json")
                     }
-                    2 -> importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                    3 -> showAboutDialog()
+                    4 -> importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                    5 -> showAboutDialog()
                 }
+            }
+            .show()
+    }
+
+    private fun showRetentionDialog() {
+        val labels = arrayOf("30 days (default)", "3 months (90 days)", "6 months (180 days)", "1 year (365 days)")
+        val values = intArrayOf(30, 90, 180, 365)
+        val checked = values.indexOf(retentionDays).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Recycle Bin retention")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                retentionDays = values[which]
+                refreshSelectionUi()
+                Toast.makeText(this, "Retention set to ${values[which]} days", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
             }
             .show()
     }
@@ -176,7 +405,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         AlertDialog.Builder(this)
-            .setTitle("Promptora v1.1.0")
+            .setTitle("Promptora v1.2.0")
             .setMessage(
                 "Developed by Subelix Core Technologies\n\n" +
                     "A fast, offline-first teleprompter built for creators, presenters, and speakers.\n\n" +
@@ -184,6 +413,7 @@ class MainActivity : AppCompatActivity() {
                     "• Floating overlay & collapsible bubble\n" +
                     "• Full-screen reading mode with focus guide\n" +
                     "• Instant SQLite FTS4 search\n" +
+                    "• Multi-select & Recycle Bin with custom retention\n" +
                     "• Auto-save on exit & offline JSON backups\n" +
                     "• Share text directly into Promptora"
             )
@@ -281,7 +511,9 @@ class MainActivity : AppCompatActivity() {
         val dao = AppDatabase.getInstance(this).scriptDao()
         searchJob?.cancel()
         searchJob = lifecycleScope.launch {
-            val flow = if (rawQuery.isBlank()) {
+            val flow = if (isRecycleBinMode) {
+                dao.getDeletedScripts()
+            } else if (rawQuery.isBlank()) {
                 dao.getAllScripts()
             } else {
                 val ftsQuery = rawQuery
@@ -293,12 +525,19 @@ class MainActivity : AppCompatActivity() {
                 dao.searchScripts(ftsQuery)
             }
             flow.collectLatest { list ->
-                val sorted = when (currentSortMode) {
-                    1 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenBy { it.updatedAt })
-                    2 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenByDescending { it.wordCount })
-                    3 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenBy { it.title.lowercase() })
-                    else -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenByDescending { it.updatedAt })
+                val sorted = if (isRecycleBinMode) {
+                    list
+                } else {
+                    when (currentSortMode) {
+                        1 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenBy { it.updatedAt })
+                        2 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenByDescending { it.wordCount })
+                        3 -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenBy { it.title.lowercase() })
+                        else -> list.sortedWith(compareByDescending<ScriptEntity> { it.isPinned }.thenByDescending { it.updatedAt })
+                    }
                 }
+                currentDisplayedList = sorted
+                adapter.isRecycleBinMode = isRecycleBinMode
+                adapter.retentionDays = retentionDays
                 adapter.submitList(sorted)
                 binding.tvEmptyState.visibility = if (sorted.isEmpty()) View.VISIBLE else View.GONE
             }
