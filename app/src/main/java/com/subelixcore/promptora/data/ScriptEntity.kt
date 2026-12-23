@@ -13,6 +13,7 @@ data class ScriptEntity(
     val title: String = "",
     val content: String = "",
     val tagCount: Int = 0,
+    val isPinned: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
