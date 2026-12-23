@@ -21,12 +21,29 @@ class FullScreenPlayerActivity : AppCompatActivity() {
     private var currentSpeed = 8
     private var countdownRemaining = 0
 
+    // Sub-pixel accumulator for smooth, delta-time scrolling
+    private var scrollAccumulator = 0f
+    private var lastFrameNanos = 0L
+
     private val scrollRunnable = object : Runnable {
         override fun run() {
             if (!isScrolling) return
-            val stepPx = (currentSpeed * 0.4f).toInt().coerceAtLeast(1)
-            binding.scrollView.smoothScrollBy(0, stepPx)
-            updateRemainingTime()
+
+            val nowNanos = System.nanoTime()
+            if (lastFrameNanos == 0L) lastFrameNanos = nowNanos
+            val deltaSeconds = ((nowNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            lastFrameNanos = nowNanos
+
+            // Each speed tick = 10 dp/sec (consistent across screen densities & refresh rates)
+            val pxPerSec = currentSpeed * 10f * resources.displayMetrics.density
+            scrollAccumulator += pxPerSec * deltaSeconds
+            val stepPx = scrollAccumulator.toInt()
+            if (stepPx > 0) {
+                scrollAccumulator -= stepPx
+                binding.scrollView.scrollBy(0, stepPx)
+            }
+
+            updateRemainingTime(pxPerSec)
 
             val child = binding.scrollView.getChildAt(0)
             if (child != null) {
@@ -34,6 +51,7 @@ class FullScreenPlayerActivity : AppCompatActivity() {
                 if (binding.scrollView.scrollY >= bottom && bottom > 0) {
                     if (prefs.loopText) {
                         binding.scrollView.scrollTo(0, 0)
+                        scrollAccumulator = 0f
                     } else {
                         isScrolling = false
                         binding.btnPlayPause.setImageResource(android.R.drawable.ic_media_play)
@@ -72,7 +90,6 @@ class FullScreenPlayerActivity : AppCompatActivity() {
         binding.tvScript.text = text
 
         binding.btnClose.setOnClickListener { finish() }
-
         binding.btnPlayPause.setOnClickListener { togglePlayPause() }
 
         if (prefs.tapToPlay) {
@@ -150,17 +167,18 @@ class FullScreenPlayerActivity : AppCompatActivity() {
 
     private fun startScrolling() {
         isScrolling = true
+        lastFrameNanos = 0L
+        scrollAccumulator = 0f
         binding.btnPlayPause.setImageResource(android.R.drawable.ic_media_pause)
         handler.removeCallbacks(scrollRunnable)
         handler.post(scrollRunnable)
     }
 
-    private fun updateRemainingTime() {
-        if (prefs.hideTime) return
+    private fun updateRemainingTime(pxPerSec: Float) {
+        if (prefs.hideTime || pxPerSec <= 0f) return
         val child = binding.scrollView.getChildAt(0) ?: return
         val remainingPx = (child.height - binding.scrollView.height - binding.scrollView.scrollY)
             .coerceAtLeast(0)
-        val pxPerSec = (currentSpeed * 0.4f).coerceAtLeast(1f) * 60f
         val secs = (remainingPx / pxPerSec).toInt()
         binding.tvTimer.text = String.format("%02d:%02d", secs / 60, secs % 60)
     }
