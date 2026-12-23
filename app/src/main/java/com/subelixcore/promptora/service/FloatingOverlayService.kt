@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -117,6 +118,7 @@ class FloatingOverlayService : Service() {
             setupExpandedView(scriptText)
             setupBubbleView()
             windowManager.addView(expandedView, expandedParams)
+            expandedView?.requestFocus()
         } else {
             tvScript?.text = scriptText
             scrollView?.scrollTo(0, 0)
@@ -165,6 +167,17 @@ class FloatingOverlayService : Service() {
         val view = inflater.inflate(R.layout.overlay_teleprompter, null)
         expandedView = view
 
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
+        view.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                collapseToBubble()
+                true
+            } else {
+                false
+            }
+        }
+
         val dm = resources.displayMetrics
         val defaultW = (dm.widthPixels * 0.85f).toInt()
         val defaultH = (dm.heightPixels * 0.35f).toInt()
@@ -175,7 +188,7 @@ class FloatingOverlayService : Service() {
             w,
             h,
             overlayLayoutType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -364,7 +377,10 @@ class FloatingOverlayService : Service() {
 
     private fun expandFromBubble() {
         bubbleView?.let { if (it.isAttachedToWindow) windowManager.removeView(it) }
-        expandedView?.let { if (!it.isAttachedToWindow) windowManager.addView(it, expandedParams) }
+        expandedView?.let {
+            if (!it.isAttachedToWindow) windowManager.addView(it, expandedParams)
+            it.requestFocus()
+        }
     }
 
     private fun togglePlayPause() {
