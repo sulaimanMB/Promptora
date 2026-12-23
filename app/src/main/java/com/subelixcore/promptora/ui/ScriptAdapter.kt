@@ -20,7 +20,8 @@ class ScriptAdapter(
 
         fun bind(script: ScriptEntity) {
             val words = script.wordCount
-            binding.tvWordCount.text = if (words == 1) "1 word" else "$words words"
+            val wordLabel = if (words == 1) "1 word" else "$words words"
+            binding.tvWordCount.text = if (script.isPinned) "📌 $wordLabel" else wordLabel
 
             if (script.title.isNotBlank()) {
                 binding.tvTitle.visibility = View.VISIBLE
