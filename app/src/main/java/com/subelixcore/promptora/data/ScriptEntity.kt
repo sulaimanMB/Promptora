@@ -15,7 +15,11 @@ data class ScriptEntity(
     val tagCount: Int = 0,
     val isPinned: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
+) {
+    
+
 ) {
     val wordCount: Int
         get() = content.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
