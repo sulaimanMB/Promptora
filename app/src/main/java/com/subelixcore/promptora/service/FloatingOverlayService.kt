@@ -48,13 +48,29 @@ class FloatingOverlayService : Service() {
     private var currentFontSize = 18
     private var countdownRemaining = 0
 
+    // Sub-pixel accumulator for smooth, delta-time scrolling
+    private var scrollAccumulator = 0f
+    private var lastFrameNanos = 0L
+
     private val scrollRunnable = object : Runnable {
         override fun run() {
             val sv = scrollView ?: return
             if (!isScrolling) return
-            val stepPx = (currentSpeed * 0.4f).toInt().coerceAtLeast(1)
-            sv.smoothScrollBy(0, stepPx)
-            updateRemainingTime()
+
+            val nowNanos = System.nanoTime()
+            if (lastFrameNanos == 0L) lastFrameNanos = nowNanos
+            val deltaSeconds = ((nowNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            lastFrameNanos = nowNanos
+
+            val pxPerSec = currentSpeed * 10f * resources.displayMetrics.density
+            scrollAccumulator += pxPerSec * deltaSeconds
+            val stepPx = scrollAccumulator.toInt()
+            if (stepPx > 0) {
+                scrollAccumulator -= stepPx
+                sv.scrollBy(0, stepPx)
+            }
+
+            updateRemainingTime(pxPerSec)
 
             val child = sv.getChildAt(0)
             if (child != null) {
@@ -62,6 +78,7 @@ class FloatingOverlayService : Service() {
                 if (sv.scrollY >= bottom && bottom > 0) {
                     if (prefs.loopText) {
                         sv.scrollTo(0, 0)
+                        scrollAccumulator = 0f
                     } else {
                         isScrolling = false
                         btnPlayPause?.setImageResource(android.R.drawable.ic_media_play)
@@ -222,7 +239,6 @@ class FloatingOverlayService : Service() {
             prefs.fontSize = currentFontSize
         }
 
-        // Drag window by top bar
         val topBar = view.findViewById<View>(R.id.overlayTopBar)
         topBar.setOnTouchListener(object : View.OnTouchListener {
             private var startX = 0
@@ -249,7 +265,6 @@ class FloatingOverlayService : Service() {
             }
         })
 
-        // Resize window by bottom-right handle
         val resizeHandle = view.findViewById<View>(R.id.btnResizeHandle)
         resizeHandle.setOnTouchListener(object : View.OnTouchListener {
             private var startW = 0
@@ -327,10 +342,8 @@ class FloatingOverlayService : Service() {
                         if (!moved) {
                             expandFromBubble()
                         } else if (bubbleParams.y > dm.heightPixels - 240) {
-                            // Dragged down to bottom -> close overlay
                             stopSelf()
                         } else {
-                            // Snap to left or right edge
                             bubbleParams.x = if (bubbleParams.x < dm.widthPixels / 2) 0 else dm.widthPixels - 150
                             windowManager.updateViewLayout(bubbleView, bubbleParams)
                         }
@@ -366,17 +379,18 @@ class FloatingOverlayService : Service() {
 
     private fun startScrolling() {
         isScrolling = true
+        lastFrameNanos = 0L
+        scrollAccumulator = 0f
         btnPlayPause?.setImageResource(android.R.drawable.ic_media_pause)
         handler.removeCallbacks(scrollRunnable)
         handler.post(scrollRunnable)
     }
 
-    private fun updateRemainingTime() {
-        if (prefs.hideTime) return
+    private fun updateRemainingTime(pxPerSec: Float) {
+        if (prefs.hideTime || pxPerSec <= 0f) return
         val sv = scrollView ?: return
         val child = sv.getChildAt(0) ?: return
         val remainingPx = (child.height - sv.height - sv.scrollY).coerceAtLeast(0)
-        val pxPerSec = (currentSpeed * 0.4f).coerceAtLeast(1f) * 60f
         val secs = (remainingPx / pxPerSec).toInt()
         tvTimer?.text = String.format("%02d:%02d", secs / 60, secs % 60)
     }
