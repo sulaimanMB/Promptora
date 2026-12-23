@@ -1,5 +1,6 @@
 package com.subelixcore.promptora.ui
 
+import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -8,6 +9,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.subelixcore.promptora.data.ScriptEntity
 import com.subelixcore.promptora.databinding.ItemScriptCardBinding
+import java.util.concurrent.TimeUnit
 
 class ScriptAdapter(
     private val onCardClick: (ScriptEntity) -> Unit,
@@ -15,13 +17,33 @@ class ScriptAdapter(
     private val onCardLongClick: (ScriptEntity) -> Unit
 ) : ListAdapter<ScriptEntity, ScriptAdapter.ViewHolder>(DIFF_CALLBACK) {
 
+    var selectedIds: Set<Long> = emptySet()
+    var isRecycleBinMode: Boolean = false
+    var retentionDays: Int = 30
+
     inner class ViewHolder(private val binding: ItemScriptCardBinding) :
         RecyclerView.ViewHolder(binding.root) {
 
         fun bind(script: ScriptEntity) {
-            val words = script.wordCount
-            val wordLabel = if (words == 1) "1 word" else "$words words"
-            binding.tvWordCount.text = if (script.isPinned) "📌 $wordLabel" else wordLabel
+            val isSelected = selectedIds.contains(script.id)
+
+            if (isRecycleBinMode && script.deletedAt != null) {
+                val ageDays = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - script.deletedAt)
+                val daysLeft = (retentionDays - ageDays).coerceAtLeast(0)
+                val daysText = if (daysLeft == 1L) "1 day left" else "$daysLeft days left"
+                binding.tvWordCount.text = if (isSelected) "✓ $daysText" else daysText
+                binding.btnQuickPlay.visibility = View.GONE
+            } else {
+                val words = script.wordCount
+                val wordLabel = if (words == 1) "1 word" else "$words words"
+                val prefix = when {
+                    isSelected -> "✓ "
+                    script.isPinned -> "📌 "
+                    else -> ""
+                }
+                binding.tvWordCount.text = "$prefix$wordLabel"
+                binding.btnQuickPlay.visibility = if (selectedIds.isNotEmpty()) View.GONE else View.VISIBLE
+            }
 
             if (script.title.isNotBlank()) {
                 binding.tvTitle.visibility = View.VISIBLE
@@ -32,6 +54,11 @@ class ScriptAdapter(
 
             binding.tvPreview.text = script.content.ifBlank { "(Empty script)" }
             binding.tvTagCount.text = script.tagCount.toString()
+
+            // Subtle cyan tint when selected
+            binding.root.setBackgroundColor(
+                if (isSelected) Color.parseColor("#3300E5FF") else Color.TRANSPARENT
+            )
 
             binding.root.setOnClickListener { onCardClick(script) }
             binding.btnQuickPlay.setOnClickListener { onPlayClick(script) }
