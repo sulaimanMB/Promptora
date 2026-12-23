@@ -13,13 +13,18 @@ import com.subelixcore.promptora.data.PromptoraPrefs
 import com.subelixcore.promptora.data.ScriptEntity
 import com.subelixcore.promptora.databinding.ActivityEditorBinding
 import com.subelixcore.promptora.service.FloatingOverlayService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class EditorActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityEditorBinding
     private lateinit var prefs: PromptoraPrefs
     private var currentScriptId: Long = 0L
+    private var lastSavedTitle: String = ""
+    private var lastSavedContent: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +40,8 @@ class EditorActivity : AppCompatActivity() {
                     .scriptDao()
                     .getScriptById(currentScriptId)
                 script?.let {
+                    lastSavedTitle = it.title
+                    lastSavedContent = it.content
                     binding.etTitle.setText(it.title)
                     binding.etContent.setText(it.content)
                 }
@@ -42,12 +49,12 @@ class EditorActivity : AppCompatActivity() {
         }
 
         binding.btnBack.setOnClickListener {
-            saveAndClose()
+            finish()
         }
 
         binding.btnSave.setOnClickListener {
             lifecycleScope.launch {
-                saveScript()
+                saveScriptAsync()
                 Toast.makeText(this@EditorActivity, "Saved", Toast.LENGTH_SHORT).show()
             }
         }
@@ -59,28 +66,68 @@ class EditorActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             lifecycleScope.launch {
-                saveScript()
+                saveScriptAsync()
                 launchPlayer(text, binding.etTitle.text.toString())
             }
         }
     }
 
-    private suspend fun saveScript() {
+    override fun onPause() {
+        super.onPause()
+        val title = binding.etTitle.text.toString().trim()
+        val content = binding.etContent.text.toString()
+
+        if (title.isBlank() && content.isBlank()) return
+        if (title == lastSavedTitle && content == lastSavedContent) return
+
+        val scriptIdSnapshot = currentScriptId
+        val appContext = applicationContext
+
+        // Use an IO scope detached from Activity lifecycle so the save
+        // finishes even after Back/swipe closes the screen.
+        CoroutineScope(Dispatchers.IO).launch {
+            persistScript(appContext, scriptIdSnapshot, title, content)
+        }
+
+        lastSavedTitle = title
+        lastSavedContent = content
+    }
+
+    private suspend fun saveScriptAsync() {
         val title = binding.etTitle.text.toString().trim()
         val content = binding.etContent.text.toString()
         if (title.isBlank() && content.isBlank()) return
 
-        val dao = AppDatabase.getInstance(this).scriptDao()
+        val newId = withContext(Dispatchers.IO) {
+            persistScript(applicationContext, currentScriptId, title, content)
+        }
+        currentScriptId = newId
+        lastSavedTitle = title
+        lastSavedContent = content
+    }
+
+    private suspend fun persistScript(
+        context: android.content.Context,
+        scriptId: Long,
+        title: String,
+        content: String
+    ): Long {
+        val dao = AppDatabase.getInstance(context).scriptDao()
         val now = System.currentTimeMillis()
-        if (currentScriptId == 0L) {
-            currentScriptId = dao.insert(
-                ScriptEntity(title = title, content = content, createdAt = now, updatedAt = now)
+        return if (scriptId == 0L) {
+            dao.insert(
+                ScriptEntity(
+                    title = title,
+                    content = content,
+                    createdAt = now,
+                    updatedAt = now
+                )
             )
         } else {
-            val existing = dao.getScriptById(currentScriptId)
+            val existing = dao.getScriptById(scriptId)
             dao.update(
                 ScriptEntity(
-                    id = currentScriptId,
+                    id = scriptId,
                     title = title,
                     content = content,
                     tagCount = existing?.tagCount ?: 0,
@@ -88,13 +135,7 @@ class EditorActivity : AppCompatActivity() {
                     updatedAt = now
                 )
             )
-        }
-    }
-
-    private fun saveAndClose() {
-        lifecycleScope.launch {
-            saveScript()
-            finish()
+            scriptId
         }
     }
 
