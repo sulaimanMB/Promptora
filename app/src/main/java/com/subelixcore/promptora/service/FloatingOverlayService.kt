@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -142,7 +143,8 @@ class FloatingOverlayService : Service() {
         }
 
     private fun setupExpandedView(scriptText: String) {
-        val inflater = LayoutInflater.from(this)
+        val themedContext = ContextThemeWrapper(this, R.style.Theme_Promptora)
+        val inflater = LayoutInflater.from(themedContext)
         val view = inflater.inflate(R.layout.overlay_teleprompter, null)
         expandedView = view
 
@@ -278,7 +280,8 @@ class FloatingOverlayService : Service() {
     }
 
     private fun setupBubbleView() {
-        val view = LayoutInflater.from(this).inflate(R.layout.overlay_bubble, null)
+        val themedContext = ContextThemeWrapper(this, R.style.Theme_Promptora)
+        val view = LayoutInflater.from(themedContext).inflate(R.layout.overlay_bubble, null)
         bubbleView = view
 
         val dm = resources.displayMetrics
