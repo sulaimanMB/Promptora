@@ -18,9 +18,6 @@ data class ScriptEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val deletedAt: Long? = null
 ) {
-    
-
-) {
     val wordCount: Int
         get() = content.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
 }
